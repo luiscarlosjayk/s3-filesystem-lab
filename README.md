@@ -1,5 +1,7 @@
 # S3 Filesystem Lab
 
+![S3 Filesystem Lab](assets/s3-filesystem-thumbnail.jpg)
+
 A playground for experimenting with [Amazon S3 Files](https://aws.amazon.com/s3/features/files/) — the new service that makes S3 buckets accessible as NFS file systems (launched April 7, 2026).
 
 ## What this project does
