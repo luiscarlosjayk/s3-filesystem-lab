@@ -8,12 +8,8 @@
         "build": "tsc",
         "watch": "tsc -w",
         "cdk": "cdk",
-        "cdk:deploy:all": "cdk deploy --require-approval=never --all",
-        "cdk:deploy:infra": "cdk deploy S3FileSystemLabInfraStack --require-approval=never",
-        "cdk:deploy:lab": "cdk deploy S3FileSystemLabStack --require-approval=never",
-        "cdk:destroy:all": "cdk destroy --require-approval=never --all",
-        "cdk:destroy:lab": "cdk destroy S3FileSystemLabStack --require-approval=never",
-        "cdk:destroy:infra": "cdk destroy S3FileSystemLabInfraStack --require-approval=never"
+        "cdk:deploy": "cdk deploy --require-approval=never",
+        "cdk:destroy": "cdk destroy --require-approval=never"
     },
     "devDependencies": {
         "@types/jest": "^30.0.0",
@@ -26,8 +22,8 @@
         "typescript": "~5.9.3"
     },
     "dependencies": {
-        "@aws-cdk/aws-lambda-go-alpha": "^2.248.0-alpha.0",
-        "aws-cdk-lib": "^2.248.0",
+        "@aws-cdk/aws-lambda-go-alpha": "^2.250.0-alpha.0",
+        "aws-cdk-lib": "^2.250.0",
         "cargo-lambda-cdk": "^0.0.36",
         "constructs": "^10.6.0"
     }

@@ -73,9 +73,8 @@ export class GoLambdaFunctionBuilder extends LambdaFunctionBuilder<goLambda.GoFu
             applicationLogLevelV2: this._applicationLogLevel,
             loggingFormat: this._loggingFormat,
             durableConfig: this._durableConfig,
+            filesystem: this._filesystem,
         });
-
-        this.applyS3FilesConfig(this._lambda);
 
         return this._lambda;
     }

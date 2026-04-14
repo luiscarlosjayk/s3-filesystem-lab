@@ -6,6 +6,7 @@ import * as iam from "aws-cdk-lib/aws-iam";
 import * as lambda from "aws-cdk-lib/aws-lambda";
 import * as logs from "aws-cdk-lib/aws-logs";
 import * as s3 from "aws-cdk-lib/aws-s3";
+import * as s3files from "aws-cdk-lib/aws-s3files";
 import * as secretsManager from "aws-cdk-lib/aws-secretsmanager";
 import * as sqs from "aws-cdk-lib/aws-sqs";
 import { Construct } from "constructs";
@@ -47,10 +48,7 @@ export abstract class LambdaFunctionBuilder<
     protected _applicationLogLevel: lambda.ApplicationLogLevel;
     protected _loggingFormat: lambda.LoggingFormat;
     protected _durableConfig: lambda.DurableConfig;
-    protected _s3FilesConfig?: {
-        accessPointArn: string;
-        localMountPath: string;
-    };
+    protected _filesystem?: lambda.FileSystem;
 
     abstract build(): T;
 
@@ -283,25 +281,13 @@ export abstract class LambdaFunctionBuilder<
     }
 
     withS3Files(
-        accessPointArn: string,
+        accessPoint: s3files.CfnAccessPoint,
         localMountPath: string,
         bucket?: s3.IBucket,
     ): this {
-        this._s3FilesConfig = { accessPointArn, localMountPath };
-
-        this._role.attachInlinePolicy(
-            new iam.Policy(this, `S3FilesClientPolicy${this._id}`, {
-                statements: [
-                    new iam.PolicyStatement({
-                        effect: iam.Effect.ALLOW,
-                        actions: [
-                            "s3files:ClientMount",
-                            "s3files:ClientWrite",
-                        ],
-                        resources: ["*"],
-                    }),
-                ],
-            }),
+        this._filesystem = lambda.FileSystem.fromS3FilesAccessPoint(
+            accessPoint,
+            localMountPath,
         );
 
         if (bucket) {
@@ -426,19 +412,6 @@ export abstract class LambdaFunctionBuilder<
                 actions,
             };
         });
-    }
-
-    protected applyS3FilesConfig(lambdaFunction: lambda.IFunction): void {
-        if (this._s3FilesConfig) {
-            const cfnFunction =
-                lambdaFunction.node.defaultChild as lambda.CfnFunction;
-            cfnFunction.addPropertyOverride("FileSystemConfigs", [
-                {
-                    Arn: this._s3FilesConfig.accessPointArn,
-                    LocalMountPath: this._s3FilesConfig.localMountPath,
-                },
-            ]);
-        }
     }
 
     protected createBedrockKnowledegeBasePolicyStatementProps(

@@ -502,81 +502,82 @@ FileSystemConfigs:
 
 ## CDK Implementation Notes
 
-### No Native L1/L2 Support
+### Native L1 Support (aws-cdk-lib >= 2.250.0)
 
-As of CDK v2.244.0, there are no `CfnFileSystem`, `CfnMountTarget`, or `CfnAccessPoint`
-resources for S3 Files. Use `AwsCustomResource` from `aws-cdk-lib/custom-resources`.
+`aws-cdk-lib/aws-s3files` provides four L1 constructs:
 
-### SDK Service Name
+| Class | CloudFormation resource |
+|-------|------------------------|
+| `CfnFileSystem` | `AWS::S3Files::FileSystem` |
+| `CfnMountTarget` | `AWS::S3Files::MountTarget` |
+| `CfnAccessPoint` | `AWS::S3Files::AccessPoint` |
+| `CfnFileSystemPolicy` | `AWS::S3Files::FileSystemPolicy` |
 
-The AWS SDK client name is `S3Files`. Actions use PascalCase:
-`CreateFileSystem`, `CreateMountTarget`, `CreateAccessPoint`, etc.
+L2 constructs do not exist yet (the README in the module states this explicitly).
 
-### AwsCustomResource Pattern
+### Lambda Integration
+
+`aws-cdk-lib/aws-lambda` 2.250.0 ships `lambda.FileSystem.fromS3FilesAccessPoint(ap, mountPath)`, which:
+
+- Resolves the mount targets via Access Point Reflection
+- Wires `Connections` from the mount-target security groups (port 2049)
+- Attaches `s3files:ClientMount` + `s3files:ClientWrite` IAM policies scoped to the access point and file system ARNs
+- Ensures the Lambda waits for mount targets before it tries to attach
+
+No `addPropertyOverride` escape hatch is needed — the L2 factory handles everything.
+
+### Typical Stack Shape
 
 ```typescript
-import * as cr from 'aws-cdk-lib/custom-resources';
+import * as s3files from 'aws-cdk-lib/aws-s3files';
+import * as lambda from 'aws-cdk-lib/aws-lambda';
 
-const fileSystem = new cr.AwsCustomResource(this, 'S3FilesFileSystem', {
-  onCreate: {
-    service: 'S3Files',
-    action: 'CreateFileSystem',
-    parameters: {
-      bucket: bucket.bucketArn,
-      roleArn: serviceRole.roleArn,
-    },
-    physicalResourceId: cr.PhysicalResourceId.fromResponse('fileSystemId'),
+const fileSystem = new s3files.CfnFileSystem(this, 'FileSystem', {
+  bucket: bucket.bucketArn,          // ARN, not name
+  roleArn: serviceRole.roleArn,
+  acceptBucketWarning: true,
+});
+
+privateSubnets.forEach((subnet, i) => {
+  new s3files.CfnMountTarget(this, `MountTarget${i}`, {
+    fileSystemId: fileSystem.ref,
+    subnetId: subnet.subnetId,
+    securityGroups: [nfsSg.securityGroupId],
+  });
+});
+
+const accessPoint = new s3files.CfnAccessPoint(this, 'AccessPoint', {
+  fileSystemId: fileSystem.ref,
+  posixUser: { uid: '1001', gid: '1001' },
+  rootDirectory: {
+    path: '/s3files',
+    creationPermissions: { ownerUid: '1001', ownerGid: '1001', permissions: '0755' },
   },
-  onDelete: {
-    service: 'S3Files',
-    action: 'DeleteFileSystem',
-    parameters: {
-      fileSystemId: new cr.PhysicalResourceIdReference(),
-      forceDelete: true,
-    },
-  },
-  policy: cr.AwsCustomResourcePolicy.fromStatements([
-    new iam.PolicyStatement({
-      actions: ['s3files:CreateFileSystem', 's3files:DeleteFileSystem', 's3files:DescribeFileSystems'],
-      resources: ['*'],
-    }),
-    new iam.PolicyStatement({
-      actions: ['iam:PassRole'],
-      resources: [serviceRole.roleArn],
-    }),
-  ]),
+});
+
+const fn = new lambda.Function(this, 'Fn', {
+  // ...
+  vpc,
+  securityGroups: [lambdaSg],
+  filesystem: lambda.FileSystem.fromS3FilesAccessPoint(accessPoint, '/mnt/s3files'),
 });
 ```
 
-### Lambda FileSystemConfigs (L1 Escape Hatch)
-
-CDK's L2 `filesystem` prop expects `efs.IAccessPoint`. For S3 Files, use L1:
-
-```typescript
-const cfnFunction = lambdaFunction.node.defaultChild as lambda.CfnFunction;
-cfnFunction.addPropertyOverride('FileSystemConfigs', [{
-  Arn: accessPointArn,
-  LocalMountPath: '/mnt/s3files',
-}]);
-```
-
 ### Resource Creation Order
+
+CloudFormation infers the order from property references — no manual `addDependency` needed:
 
 ```
 Bucket -> ServiceRole -> FileSystem -> MountTargets -> AccessPoint -> Lambda
 ```
 
-Enforce with `node.addDependency()`. Mount targets must all exist before creating
-the access point or attaching to Lambda.
+### SDK Service Name (for helper code)
 
-### AwsCustomResource IAM
+If you still need to call the S3 Files API directly (e.g., from a Lambda that inspects file system state), the AWS SDK client name is `S3Files` and actions use PascalCase: `CreateFileSystem`, `CreateMountTarget`, `CreateAccessPoint`. Remember the endpoint quirk — set `endpoint_url` to `https://s3files.<region>.api.aws`.
 
-Use `cr.AwsCustomResourcePolicy.fromStatements()` (not `fromSdkCalls()`) because
-the S3 Files service is new and CDK cannot auto-derive `s3files:*` actions.
+### Historical: AwsCustomResource pattern
 
-The mount target custom resource also needs EC2 ENI permissions:
-`ec2:CreateNetworkInterface`, `ec2:DeleteNetworkInterface`,
-`ec2:DescribeNetworkInterfaces`, `ec2:DescribeSubnets`, `ec2:DescribeSecurityGroups`
+Earlier versions of this project created S3 Files resources via `AwsCustomResource` / a Rust Lambda using `aws-sdk-s3files`. That approach is archived in `troubleshooting.md` and no longer used.
 
 ---
 

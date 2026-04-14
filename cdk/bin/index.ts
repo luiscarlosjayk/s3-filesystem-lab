@@ -3,7 +3,6 @@ import * as cdk from "aws-cdk-lib";
 import { loadEnvFile } from "../lib/utils/load-env";
 import { getEnvironment } from "../lib/config/environments";
 import { getNamePrefixed } from "../lib/utils/prefix";
-import { S3FileSystemLabInfraStack } from "../lib/stacks/s3-filesystem-lab-infra";
 import { S3FileSystemLabStack } from "../lib/stacks/s3-filesystem-lab";
 
 // Load .env file
@@ -31,33 +30,17 @@ const tags = {
 };
 
 /**
- * Stacks
+ * Stack
  */
-const infraStackName = getNamePrefixed("s3-filesystem-lab-infra", environment);
-const infraStack = new S3FileSystemLabInfraStack(app, "S3FileSystemLabInfraStack", {
-    stackName: infraStackName,
+const stackName = getNamePrefixed("s3-filesystem-lab", environment);
+new S3FileSystemLabStack(app, "S3FileSystemLabStack", {
+    stackName,
     environment,
     env,
     tags: {
         ...tags,
-        STACK: infraStackName,
+        STACK: stackName,
     },
 });
-
-const labStackName = getNamePrefixed("s3-filesystem-lab", environment);
-const _labStack = new S3FileSystemLabStack(app, "S3FileSystemLabStack", {
-    stackName: labStackName,
-    environment,
-    env,
-    tags: {
-        ...tags,
-        STACK: labStackName,
-    },
-    vpc: infraStack.vpc,
-    lambdaSg: infraStack.lambdaSg,
-    bucket: infraStack.bucket,
-    s3FilesAccessPointArn: process.env.S3_FILES_ACCESS_POINT_ARN!,
-});
-_labStack.addDependency(infraStack);
 
 app.synth();
