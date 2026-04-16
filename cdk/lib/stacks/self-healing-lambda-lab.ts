@@ -369,6 +369,7 @@ export class SelfHealingLambdaLabStack extends cdk.Stack {
                 ],
                 resources: [
                     `arn:aws:lambda:${cdk.Aws.REGION}:${cdk.Aws.ACCOUNT_ID}:function:self-healing-demo-target`,
+                    `arn:aws:lambda:${cdk.Aws.REGION}:${cdk.Aws.ACCOUNT_ID}:function:self-healing-demo-target:*`,
                 ],
             }),
         );
