@@ -1,0 +1,33 @@
+version: 0.2
+
+phases:
+  install:
+    runtime-versions:
+      python: 3.12
+    commands:
+      - curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --default-toolchain stable
+      - source "$HOME/.cargo/env"
+      - pip install cargo-lambda
+  build:
+    commands:
+      - source "$HOME/.cargo/env"
+      - cargo test
+      - cargo lambda build --release
+
+artifacts:
+  secondary-artifacts:
+    BuildOutput:
+      files:
+        - target.yaml
+      discard-paths: yes
+    LambdaCode:
+      files:
+        - bootstrap
+      base-directory: target/lambda/bootstrap
+      discard-paths: yes
+
+cache:
+  paths:
+    - target/**/*
+    - /root/.cargo/registry/**/*
+    - /root/.cargo/git/**/*

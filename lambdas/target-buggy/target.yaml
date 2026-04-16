@@ -1,0 +1,68 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: >
+  Target-app stack for the self-healing Lambda lab.
+  Created and updated by CodePipeline, not by CDK directly.
+
+Parameters:
+  CodeS3Bucket:
+    Type: String
+    Description: S3 bucket containing the Lambda deployment package
+  CodeS3Key:
+    Type: String
+    Description: S3 key of the Lambda deployment package
+  VpcId:
+    Type: AWS::EC2::VPC::Id
+    Description: VPC ID from main stack
+  SubnetIds:
+    Type: List<AWS::EC2::Subnet::Id>
+    Description: Private subnet IDs (comma-separated)
+  SecurityGroupId:
+    Type: AWS::EC2::SecurityGroup::Id
+    Description: Lambda security group ID
+  ExecutionRoleArn:
+    Type: String
+    Description: Lambda execution role ARN from main stack
+  DlqArn:
+    Type: String
+    Description: SQS DLQ ARN for async invocation failures
+
+Resources:
+  TargetLambda:
+    Type: AWS::Lambda::Function
+    Properties:
+      FunctionName: self-healing-demo-target
+      Runtime: provided.al2023
+      Handler: bootstrap
+      Architectures:
+        - x86_64
+      Code:
+        S3Bucket: !Ref CodeS3Bucket
+        S3Key: !Ref CodeS3Key
+      Role: !Ref ExecutionRoleArn
+      MemorySize: 256
+      Timeout: 30
+      VpcConfig:
+        SubnetIds: !Ref SubnetIds
+        SecurityGroupIds:
+          - !Ref SecurityGroupId
+      Environment:
+        Variables:
+          RUST_LOG: info
+
+  TargetLambdaInvokeConfig:
+    Type: AWS::Lambda::EventInvokeConfig
+    Properties:
+      FunctionName: !Ref TargetLambda
+      Qualifier: $LATEST
+      MaximumRetryAttempts: 0
+      DestinationConfig:
+        OnFailure:
+          Destination: !Ref DlqArn
+
+Outputs:
+  TargetLambdaArn:
+    Description: ARN of the target Lambda function
+    Value: !GetAtt TargetLambda.Arn
+  TargetLambdaName:
+    Description: Name of the target Lambda function
+    Value: !Ref TargetLambda
