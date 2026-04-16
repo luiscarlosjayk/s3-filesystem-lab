@@ -380,10 +380,20 @@ export class SelfHealingLambdaLabStack extends cdk.Stack {
             }),
         );
 
-        artifactBucket.grantRead(cfnDeployRole);
+        // EC2 permissions needed because the Lambda has VpcConfig.
+        cfnDeployRole.addToPolicy(
+            new iam.PolicyStatement({
+                actions: [
+                    "ec2:DescribeSubnets",
+                    "ec2:DescribeSecurityGroups",
+                    "ec2:DescribeVpcs",
+                    "ec2:DescribeNetworkInterfaces",
+                ],
+                resources: ["*"],
+            }),
+        );
 
-        // Also grant the deploy role access to read the LambdaCode artifact.
-        // The pipeline stores artifacts in the artifact bucket, so this is covered.
+        artifactBucket.grantRead(cfnDeployRole);
 
         const targetAppStackName = "self-healing-demo-target-app";
 
