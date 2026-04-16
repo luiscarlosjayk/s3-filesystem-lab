@@ -2,6 +2,7 @@ import * as cdk from "aws-cdk-lib";
 import * as ec2 from "aws-cdk-lib/aws-ec2";
 import * as iam from "aws-cdk-lib/aws-iam";
 import * as s3 from "aws-cdk-lib/aws-s3";
+import * as s3files from "aws-cdk-lib/aws-s3files";
 import { Construct } from "constructs";
 import { getNamePrefixed } from "../utils/prefix";
 import { Environment } from "../types/environment";
@@ -171,7 +172,46 @@ export class SelfHealingLambdaLabStack extends cdk.Stack {
             }),
         );
 
+        /**
+         * S3 Files: FileSystem, per-subnet MountTargets, and AccessPoint.
+         * Access point root = /self-healing, uid/gid 1001, perms 0755.
+         */
+        const fileSystem = new s3files.CfnFileSystem(this, "FileSystem", {
+            bucket: filesBucket.bucketArn,
+            roleArn: s3FilesServiceRole.roleArn,
+            acceptBucketWarning: true,
+        });
+        fileSystem.applyRemovalPolicy(removalPolicy);
+
+        const privateSubnets = vpc.selectSubnets({
+            subnetType: ec2.SubnetType.PRIVATE_WITH_EGRESS,
+        }).subnets;
+
+        privateSubnets.forEach((subnet, i) => {
+            new s3files.CfnMountTarget(this, `MountTarget${i}`, {
+                fileSystemId: fileSystem.ref,
+                subnetId: subnet.subnetId,
+                securityGroups: [nfsSg.securityGroupId],
+            });
+        });
+
+        const accessPoint = new s3files.CfnAccessPoint(this, "AccessPoint", {
+            fileSystemId: fileSystem.ref,
+            posixUser: {
+                uid: "1001",
+                gid: "1001",
+            },
+            rootDirectory: {
+                path: "/self-healing",
+                creationPermissions: {
+                    ownerUid: "1001",
+                    ownerGid: "1001",
+                    permissions: "0755",
+                },
+            },
+        });
+
         void lambdaSg; // consumed in later tasks
-        void nfsSg;
+        void accessPoint;
     }
 }
