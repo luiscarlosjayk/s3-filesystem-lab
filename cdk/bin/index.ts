@@ -4,6 +4,7 @@ import { loadEnvFile } from "../lib/utils/load-env";
 import { getEnvironment } from "../lib/config/environments";
 import { getNamePrefixed } from "../lib/utils/prefix";
 import { S3FileSystemLabStack } from "../lib/stacks/s3-filesystem-lab";
+import { SelfHealingLambdaLabStack } from "../lib/stacks/self-healing-lambda-lab";
 
 // Load .env file
 loadEnvFile();
@@ -40,6 +41,20 @@ new S3FileSystemLabStack(app, "S3FileSystemLabStack", {
     tags: {
         ...tags,
         STACK: stackName,
+    },
+});
+
+const selfHealingStackName = getNamePrefixed(
+    "self-healing-lambda-lab",
+    environment,
+);
+new SelfHealingLambdaLabStack(app, "SelfHealingLambdaLabStack", {
+    stackName: selfHealingStackName,
+    environment,
+    env,
+    tags: {
+        ...tags,
+        STACK: selfHealingStackName,
     },
 });
 
