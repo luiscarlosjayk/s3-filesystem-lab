@@ -6,6 +6,9 @@ import * as s3files from "aws-cdk-lib/aws-s3files";
 import * as codecommit from "aws-cdk-lib/aws-codecommit";
 import * as sns from "aws-cdk-lib/aws-sns";
 import * as sqs from "aws-cdk-lib/aws-sqs";
+import * as events from "aws-cdk-lib/aws-events";
+import * as eventsTargets from "aws-cdk-lib/aws-events-targets";
+import * as lambda from "aws-cdk-lib/aws-lambda";
 import { Construct } from "constructs";
 import * as path from "node:path";
 import { getNamePrefixed } from "../utils/prefix";
@@ -281,6 +284,41 @@ export class SelfHealingLambdaLabStack extends cdk.Stack {
         // The target Lambda (created by pipeline) needs permission to send to DLQ.
         // Grant via the target Lambda's execution role which we own.
         targetDlq.grantSendMessages(targetLambdaRole);
+
+        /**
+         * EventBridge rule — routes self-healing.demo events to the target Lambda.
+         * The target Lambda is created by the pipeline with a predictable name.
+         * Disabled by default; enable manually during demo.
+         */
+        const targetLambdaRef = lambda.Function.fromFunctionAttributes(
+            this,
+            "TargetLambdaRef",
+            {
+                functionArn: cdk.Fn.join("", [
+                    "arn:aws:lambda:",
+                    cdk.Aws.REGION,
+                    ":",
+                    cdk.Aws.ACCOUNT_ID,
+                    ":function:self-healing-demo-target",
+                ]),
+                sameEnvironment: true,
+            },
+        );
+
+        new events.Rule(this, "DemoEventRule", {
+            ruleName: getNamePrefixed("sh-demo-event-rule", environment),
+            description: "Routes self-healing demo events to the target Lambda",
+            enabled: false,
+            eventPattern: {
+                source: ["self-healing.demo"],
+                detailType: ["test"],
+            },
+            targets: [
+                new eventsTargets.LambdaFunction(targetLambdaRef, {
+                    retryAttempts: 0,
+                }),
+            ],
+        });
 
         /**
          * Stack exports — consumed by the target-app CFN template in Phase 2/4.
