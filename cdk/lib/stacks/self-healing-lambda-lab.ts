@@ -267,10 +267,74 @@ export class SelfHealingLambdaLabStack extends cdk.Stack {
             displayName: "Self-healing Lambda — healing results",
         });
 
-        void lambdaSg; // consumed in later tasks
-        void accessPoint;
-        void targetLambdaRole;
-        void artifactBucket;
-        void healedTopic;
+        /**
+         * Stack exports — consumed by the target-app CFN template in Phase 2/4.
+         */
+        new cdk.CfnOutput(this, "ExportVpcId", {
+            exportName: getNamePrefixed("sh-vpc-id", environment),
+            value: vpc.vpcId,
+        });
+
+        new cdk.CfnOutput(this, "ExportPrivateSubnetIds", {
+            exportName: getNamePrefixed("sh-private-subnet-ids", environment),
+            value: cdk.Fn.join(
+                ",",
+                privateSubnets.map((s) => s.subnetId),
+            ),
+        });
+
+        new cdk.CfnOutput(this, "ExportLambdaSgId", {
+            exportName: getNamePrefixed("sh-lambda-sg-id", environment),
+            value: lambdaSg.securityGroupId,
+        });
+
+        new cdk.CfnOutput(this, "ExportTargetLambdaRoleArn", {
+            exportName: getNamePrefixed(
+                "sh-target-lambda-role-arn",
+                environment,
+            ),
+            value: targetLambdaRole.roleArn,
+        });
+
+        new cdk.CfnOutput(this, "ExportArtifactBucketName", {
+            exportName: getNamePrefixed(
+                "sh-artifact-bucket-name",
+                environment,
+            ),
+            value: artifactBucket.bucketName,
+        });
+
+        new cdk.CfnOutput(this, "ExportFilesBucketName", {
+            exportName: getNamePrefixed("sh-files-bucket-name", environment),
+            value: filesBucket.bucketName,
+        });
+
+        new cdk.CfnOutput(this, "ExportAccessPointArn", {
+            exportName: getNamePrefixed("sh-access-point-arn", environment),
+            value: accessPoint.attrAccessPointArn,
+        });
+
+        new cdk.CfnOutput(this, "ExportFileSystemId", {
+            exportName: getNamePrefixed("sh-filesystem-id", environment),
+            value: fileSystem.ref,
+        });
+
+        new cdk.CfnOutput(this, "ExportHealedTopicArn", {
+            exportName: getNamePrefixed("sh-healed-topic-arn", environment),
+            value: healedTopic.topicArn,
+        });
+
+        new cdk.CfnOutput(this, "ExportTargetRepoCloneUrl", {
+            exportName: getNamePrefixed(
+                "sh-target-repo-clone-url-http",
+                environment,
+            ),
+            value: targetRepo.repositoryCloneUrlHttp,
+        });
+
+        new cdk.CfnOutput(this, "ExportTargetRepoName", {
+            exportName: getNamePrefixed("sh-target-repo-name", environment),
+            value: targetRepo.repositoryName,
+        });
     }
 }
