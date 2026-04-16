@@ -1,5 +1,7 @@
 import * as cdk from "aws-cdk-lib";
 import * as ec2 from "aws-cdk-lib/aws-ec2";
+import * as iam from "aws-cdk-lib/aws-iam";
+import * as s3 from "aws-cdk-lib/aws-s3";
 import { Construct } from "constructs";
 import { getNamePrefixed } from "../utils/prefix";
 import { Environment } from "../types/environment";
@@ -58,6 +60,116 @@ export class SelfHealingLambdaLabStack extends cdk.Stack {
             securityGroupName: getNamePrefixed("sh-nfs-sg", environment),
             description: "Security group for self-healing S3 Files mount targets",
         });
+
+        /**
+         * S3 Bucket — backing store for S3 Files. Versioning required.
+         */
+        const filesBucket = new s3.Bucket(this, "FilesBucket", {
+            bucketName: getNamePrefixed("sh-files-bucket", environment),
+            versioned: true,
+            encryption: s3.BucketEncryption.S3_MANAGED,
+            removalPolicy,
+            autoDeleteObjects: removalPolicy === cdk.RemovalPolicy.DESTROY,
+        });
+
+        /**
+         * S3 Files Service Role — trust policy MUST include aws:SourceAccount +
+         * aws:SourceArn conditions, otherwise FileSystem creation fails.
+         */
+        const s3FilesServiceRole = new iam.Role(this, "S3FilesServiceRole", {
+            roleName: getNamePrefixed(
+                "sh-s3files-service-role",
+                environment,
+            ),
+            assumedBy: new iam.ServicePrincipal(
+                "elasticfilesystem.amazonaws.com",
+            ).withConditions({
+                StringEquals: {
+                    "aws:SourceAccount": cdk.Aws.ACCOUNT_ID,
+                },
+                ArnLike: {
+                    "aws:SourceArn": `arn:aws:s3files:${cdk.Aws.REGION}:${cdk.Aws.ACCOUNT_ID}:file-system/*`,
+                },
+            }),
+        });
+
+        s3FilesServiceRole.addToPolicy(
+            new iam.PolicyStatement({
+                sid: "S3BucketPermissions",
+                effect: iam.Effect.ALLOW,
+                actions: [
+                    "s3:ListBucket",
+                    "s3:ListBucketVersions",
+                    "s3:GetBucketLocation",
+                    "s3:GetBucketVersioning",
+                    "s3:GetBucketNotification",
+                    "s3:PutBucketNotification",
+                ],
+                resources: [filesBucket.bucketArn],
+                conditions: {
+                    StringEquals: {
+                        "aws:ResourceAccount": cdk.Aws.ACCOUNT_ID,
+                    },
+                },
+            }),
+        );
+
+        s3FilesServiceRole.addToPolicy(
+            new iam.PolicyStatement({
+                sid: "S3ObjectPermissions",
+                effect: iam.Effect.ALLOW,
+                actions: [
+                    "s3:AbortMultipartUpload",
+                    "s3:DeleteObject*",
+                    "s3:GetObject*",
+                    "s3:List*",
+                    "s3:PutObject*",
+                ],
+                resources: [`${filesBucket.bucketArn}/*`],
+                conditions: {
+                    StringEquals: {
+                        "aws:ResourceAccount": cdk.Aws.ACCOUNT_ID,
+                    },
+                },
+            }),
+        );
+
+        s3FilesServiceRole.addToPolicy(
+            new iam.PolicyStatement({
+                sid: "EventBridgeManage",
+                effect: iam.Effect.ALLOW,
+                actions: [
+                    "events:DeleteRule",
+                    "events:DisableRule",
+                    "events:EnableRule",
+                    "events:PutRule",
+                    "events:PutTargets",
+                    "events:RemoveTargets",
+                ],
+                resources: [
+                    "arn:aws:events:*:*:rule/DO-NOT-DELETE-S3-Files*",
+                ],
+                conditions: {
+                    StringEquals: {
+                        "events:ManagedBy": "elasticfilesystem.amazonaws.com",
+                    },
+                },
+            }),
+        );
+
+        s3FilesServiceRole.addToPolicy(
+            new iam.PolicyStatement({
+                sid: "EventBridgeRead",
+                effect: iam.Effect.ALLOW,
+                actions: [
+                    "events:DescribeRule",
+                    "events:ListRuleNamesByTarget",
+                    "events:ListRules",
+                    "events:ListTargetsByRule",
+                ],
+                resources: ["arn:aws:events:*:*:rule/*"],
+            }),
+        );
 
         void lambdaSg; // consumed in later tasks
         void nfsSg;
