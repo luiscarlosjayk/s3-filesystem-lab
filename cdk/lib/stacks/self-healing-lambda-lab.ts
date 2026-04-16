@@ -5,6 +5,7 @@ import * as s3 from "aws-cdk-lib/aws-s3";
 import * as s3files from "aws-cdk-lib/aws-s3files";
 import * as codecommit from "aws-cdk-lib/aws-codecommit";
 import * as sns from "aws-cdk-lib/aws-sns";
+import * as sqs from "aws-cdk-lib/aws-sqs";
 import { Construct } from "constructs";
 import * as path from "node:path";
 import { getNamePrefixed } from "../utils/prefix";
@@ -268,6 +269,20 @@ export class SelfHealingLambdaLabStack extends cdk.Stack {
         });
 
         /**
+         * SQS DLQ — target Lambda async failures land here.
+         * The starter Lambda (Phase 3) reads from this queue.
+         */
+        const targetDlq = new sqs.Queue(this, "TargetDlq", {
+            queueName: getNamePrefixed("sh-target-dlq", environment),
+            retentionPeriod: cdk.Duration.days(14),
+            visibilityTimeout: cdk.Duration.minutes(6),
+        });
+
+        // The target Lambda (created by pipeline) needs permission to send to DLQ.
+        // Grant via the target Lambda's execution role which we own.
+        targetDlq.grantSendMessages(targetLambdaRole);
+
+        /**
          * Stack exports — consumed by the target-app CFN template in Phase 2/4.
          */
         new cdk.CfnOutput(this, "ExportVpcId", {
@@ -335,6 +350,11 @@ export class SelfHealingLambdaLabStack extends cdk.Stack {
         new cdk.CfnOutput(this, "ExportTargetRepoName", {
             exportName: getNamePrefixed("sh-target-repo-name", environment),
             value: targetRepo.repositoryName,
+        });
+
+        new cdk.CfnOutput(this, "ExportTargetDlqArn", {
+            exportName: getNamePrefixed("sh-target-dlq-arn", environment),
+            value: targetDlq.queueArn,
         });
     }
 }
