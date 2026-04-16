@@ -16,6 +16,8 @@ export class NodejsLambdaFunctionBuilder extends LambdaFunctionBuilder<nodejsLam
     protected _entry: string;
     protected _handler: string;
     protected _bundling?: nodejsLambda.BundlingOptions;
+    protected _projectRoot?: string;
+    protected _depsLockFilePath?: string;
 
     constructor(scope: Construct, id: string, props: NodejsLambdaFunctionProps) {
         super(scope, id, props.name, props.environment);
@@ -41,7 +43,23 @@ export class NodejsLambdaFunctionBuilder extends LambdaFunctionBuilder<nodejsLam
 
     withEntry(path: string, basePath?: string): this {
         basePath = basePath ?? NODEJS_BASEPATH;
-        this._entry = nodePath.join(basePath, path, 'index.ts');
+        const entryDir = nodePath.join(basePath, path);
+        this._entry = nodePath.join(entryDir, 'index.ts');
+        // Default projectRoot/lock to the entry's own directory when the entry
+        // lives outside the CDK app root — otherwise NodejsFunction throws
+        // PathNotUnderRoot.
+        this._projectRoot = entryDir;
+        this._depsLockFilePath = nodePath.join(entryDir, 'package-lock.json');
+        return this;
+    }
+
+    withProjectRoot(projectRoot: string): this {
+        this._projectRoot = projectRoot;
+        return this;
+    }
+
+    withDepsLockFilePath(depsLockFilePath: string): this {
+        this._depsLockFilePath = depsLockFilePath;
         return this;
     }
 
@@ -60,6 +78,8 @@ export class NodejsLambdaFunctionBuilder extends LambdaFunctionBuilder<nodejsLam
             functionName: this._lambdaName,
             handler: this._handler,
             entry: this._entry,
+            projectRoot: this._projectRoot,
+            depsLockFilePath: this._depsLockFilePath,
             timeout: this._duration,
             memorySize: this._memorySize,
             logGroup: this._logGroup,

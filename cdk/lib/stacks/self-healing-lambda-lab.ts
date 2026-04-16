@@ -10,10 +10,14 @@ import * as events from "aws-cdk-lib/aws-events";
 import * as codebuild from "aws-cdk-lib/aws-codebuild";
 import * as codepipeline from "aws-cdk-lib/aws-codepipeline";
 import * as cpActions from "aws-cdk-lib/aws-codepipeline-actions";
+import { FoundationModelIdentifier } from "aws-cdk-lib/aws-bedrock";
+import { SqsEventSource } from "aws-cdk-lib/aws-lambda-event-sources";
 import { Construct } from "constructs";
 import * as path from "node:path";
 import { getNamePrefixed } from "../utils/prefix";
 import { Environment } from "../types/environment";
+import { RustLambdaFunctionBuilder } from "../constructs/lambda/rust-lambda-function-builder";
+import { NodejsLambdaFunctionBuilder } from "../constructs/lambda/nodejs-lambda-function-builder";
 
 export interface SelfHealingLambdaLabStackProps extends cdk.StackProps {
     environment: Environment;
@@ -488,6 +492,266 @@ export class SelfHealingLambdaLabStack extends cdk.Stack {
         void pipeline;
 
         /**
+         * =====================================================================
+         * Phase 3 — Self-healing orchestrator + tool Lambdas
+         * =====================================================================
+         *
+         * Architecture:
+         *   targetDlq ──SqsEventSource──▶ sh-starter (Rust)
+         *                                    │ async-Invoke (Event)
+         *                                    ▼
+         *                          sh-orchestrator (Node.js/TS, Durable)
+         *                                    │ sync Invoke per tool call
+         *                                    ▼
+         *                 ┌─────────────┬──────────────┬──────────────┐
+         *                 │ sh-tool-    │ sh-tool-     │ sh-tool-     │
+         *                 │ repo-read   │ repo-write   │ repo-list    │
+         *                 │ repo-cc-snap│ logs-read    │ bedrock-     │
+         *                 │ (mount)     │ (no mount)   │ converse     │
+         *                 └─────────────┴──────────────┴──────────────┘
+         *
+         * Tool bodies are stubs in Step 1; fleshed out in Step 4.
+         * Orchestrator body is a stub in Step 1; fleshed out in Step 5.
+         * The starter has a real body so Step 3 can prove end-to-end wiring.
+         */
+
+        const targetLogGroup = `/aws/lambda/self-healing-demo-target`;
+        const targetLogGroupArn = `arn:aws:logs:${cdk.Aws.REGION}:${cdk.Aws.ACCOUNT_ID}:log-group:${targetLogGroup}:*`;
+        const bedrockModelId = "us.anthropic.claude-sonnet-4-5-20250929-v1:0";
+
+        /**
+         * Shared S3 Files `FileSystem` — CDK 2.250.0 limitation: calling
+         * `lambda.FileSystem.fromS3FilesAccessPoint(ap, ...)` twice on the
+         * same access point collides on child constructs (`MountTargetSG0`).
+         * Build it once and share across all 4 mount-bearing Lambdas.
+         */
+        const sharedFilesystem = cdk.aws_lambda.FileSystem.fromS3FilesAccessPoint(
+            accessPoint,
+            "/mnt/s3files",
+        );
+
+        /**
+         * Mount-bearing Rust tool Lambdas — filesystem I/O tools.
+         */
+        const toolRepoRead = new RustLambdaFunctionBuilder(
+            this,
+            "ToolRepoReadLambda",
+            { name: "sh-tool-repo-read", environment },
+        )
+            .withLogGroup()
+            .withMemorySize(512)
+            .withEnvironmentVariables({
+                RUST_LOG: environment.logLevel,
+                RUST_ENV: environment.envName,
+                MOUNT_PATH: "/mnt/s3files",
+            })
+            .withDuration(cdk.Duration.seconds(30))
+            .withVpc(vpc, [lambdaSg])
+            .withFileSystem(sharedFilesystem, filesBucket)
+            .build();
+        toolRepoRead.applyRemovalPolicy(removalPolicy);
+
+        const toolRepoWrite = new RustLambdaFunctionBuilder(
+            this,
+            "ToolRepoWriteLambda",
+            { name: "sh-tool-repo-write", environment },
+        )
+            .withLogGroup()
+            .withMemorySize(512)
+            .withEnvironmentVariables({
+                RUST_LOG: environment.logLevel,
+                RUST_ENV: environment.envName,
+                MOUNT_PATH: "/mnt/s3files",
+            })
+            .withDuration(cdk.Duration.seconds(30))
+            .withVpc(vpc, [lambdaSg])
+            .withFileSystem(sharedFilesystem, filesBucket)
+            .build();
+        toolRepoWrite.applyRemovalPolicy(removalPolicy);
+
+        const toolRepoList = new RustLambdaFunctionBuilder(
+            this,
+            "ToolRepoListLambda",
+            { name: "sh-tool-repo-list", environment },
+        )
+            .withLogGroup()
+            .withMemorySize(512)
+            .withEnvironmentVariables({
+                RUST_LOG: environment.logLevel,
+                RUST_ENV: environment.envName,
+                MOUNT_PATH: "/mnt/s3files",
+            })
+            .withDuration(cdk.Duration.seconds(30))
+            .withVpc(vpc, [lambdaSg])
+            .withFileSystem(sharedFilesystem, filesBucket)
+            .build();
+        toolRepoList.applyRemovalPolicy(removalPolicy);
+
+        const toolCodecommitSnapshot = new RustLambdaFunctionBuilder(
+            this,
+            "ToolCodecommitSnapshotLambda",
+            { name: "sh-tool-codecommit-snapshot", environment },
+        )
+            .withLogGroup()
+            .withMemorySize(512)
+            .withEnvironmentVariables({
+                RUST_LOG: environment.logLevel,
+                RUST_ENV: environment.envName,
+                MOUNT_PATH: "/mnt/s3files",
+                TARGET_REPO_NAME: targetRepo.repositoryName,
+            })
+            .withDuration(cdk.Duration.seconds(60))
+            .withVpc(vpc, [lambdaSg])
+            .withFileSystem(sharedFilesystem, filesBucket)
+            .attachInlinePolicy(
+                new iam.Policy(this, "ToolCodecommitSnapshotPolicy", {
+                    statements: [
+                        new iam.PolicyStatement({
+                            effect: iam.Effect.ALLOW,
+                            actions: [
+                                "codecommit:GetBranch",
+                                "codecommit:GetFolder",
+                                "codecommit:GetFile",
+                                "codecommit:GetCommit",
+                            ],
+                            resources: [targetRepo.repositoryArn],
+                        }),
+                    ],
+                }),
+            )
+            .build();
+        toolCodecommitSnapshot.applyRemovalPolicy(removalPolicy);
+
+        /**
+         * Non-mount Rust tool Lambdas — logs + Bedrock.
+         */
+        const toolLogsRead = new RustLambdaFunctionBuilder(
+            this,
+            "ToolLogsReadLambda",
+            { name: "sh-tool-logs-read", environment },
+        )
+            .withLogGroup()
+            .withMemorySize(256)
+            .withEnvironmentVariables({
+                RUST_LOG: environment.logLevel,
+                RUST_ENV: environment.envName,
+                TARGET_LOG_GROUP: targetLogGroup,
+            })
+            .withDuration(cdk.Duration.seconds(30))
+            .attachInlinePolicy(
+                new iam.Policy(this, "ToolLogsReadPolicy", {
+                    statements: [
+                        new iam.PolicyStatement({
+                            effect: iam.Effect.ALLOW,
+                            actions: [
+                                "logs:FilterLogEvents",
+                                "logs:GetLogEvents",
+                                "logs:DescribeLogStreams",
+                            ],
+                            resources: [targetLogGroupArn],
+                        }),
+                    ],
+                }),
+            )
+            .build();
+        toolLogsRead.applyRemovalPolicy(removalPolicy);
+
+        const toolBedrockConverse = new RustLambdaFunctionBuilder(
+            this,
+            "ToolBedrockConverseLambda",
+            { name: "sh-tool-bedrock-converse", environment },
+        )
+            .withLogGroup()
+            .withMemorySize(512)
+            .withEnvironmentVariables({
+                RUST_LOG: environment.logLevel,
+                RUST_ENV: environment.envName,
+                BEDROCK_MODEL_ID: bedrockModelId,
+            })
+            .withDuration(cdk.Duration.seconds(120))
+            .withBedrockFoundationalModels([
+                FoundationModelIdentifier.ANTHROPIC_CLAUDE_SONNET_4_5_20250929_V1_0,
+            ])
+            .build();
+        toolBedrockConverse.applyRemovalPolicy(removalPolicy);
+
+        /**
+         * Orchestrator — Node.js 22.x Durable function. No VPC, no mount:
+         * file I/O is delegated to tool Lambdas. Env vars give it the ARNs
+         * it needs to Invoke each tool. Alias `live` provides the qualified
+         * ARN that the starter targets (Durable requires qualified ARN).
+         */
+        const orchestrator = new NodejsLambdaFunctionBuilder(
+            this,
+            "OrchestratorLambda",
+            { name: "sh-orchestrator", environment },
+        )
+            .withLogGroup()
+            .withMemorySize(1024)
+            .withRuntime(cdk.aws_lambda.Runtime.NODEJS_22_X)
+            .withDurableConfig({
+                executionTimeout: cdk.Duration.minutes(20),
+                retentionPeriod: cdk.Duration.days(14),
+            })
+            .withEnvironmentVariables({
+                LOG_LEVEL: environment.logLevel,
+                ENV_NAME: environment.envName,
+                TOOL_REPO_READ_ARN: toolRepoRead.functionArn,
+                TOOL_REPO_WRITE_ARN: toolRepoWrite.functionArn,
+                TOOL_REPO_LIST_ARN: toolRepoList.functionArn,
+                TOOL_LOGS_READ_ARN: toolLogsRead.functionArn,
+                TOOL_BEDROCK_CONVERSE_ARN: toolBedrockConverse.functionArn,
+                TOOL_CODECOMMIT_SNAPSHOT_ARN:
+                    toolCodecommitSnapshot.functionArn,
+                BEDROCK_MODEL_ID: bedrockModelId,
+                TARGET_LOG_GROUP: targetLogGroup,
+            })
+            .build();
+        orchestrator.applyRemovalPolicy(removalPolicy);
+
+        // Grant the orchestrator permission to invoke each tool Lambda.
+        for (const tool of [
+            toolRepoRead,
+            toolRepoWrite,
+            toolRepoList,
+            toolLogsRead,
+            toolBedrockConverse,
+            toolCodecommitSnapshot,
+        ]) {
+            tool.grantInvoke(orchestrator.role!);
+        }
+
+        // Durable functions require a qualified ARN — create a `live` alias.
+        const orchestratorAlias = orchestrator.addAlias("live");
+
+        /**
+         * Starter Lambda — consumes DLQ, async-invokes the orchestrator alias.
+         * batchSize 1 so each failure maps to exactly one orchestrator run.
+         */
+        const starter = new RustLambdaFunctionBuilder(
+            this,
+            "StarterLambda",
+            { name: "sh-starter", environment },
+        )
+            .withLogGroup()
+            .withMemorySize(256)
+            .withEnvironmentVariables({
+                RUST_LOG: environment.logLevel,
+                RUST_ENV: environment.envName,
+                ORCHESTRATOR_ALIAS_ARN: orchestratorAlias.functionArn,
+            })
+            .withDuration(cdk.Duration.seconds(30))
+            .withSQS(targetDlq)
+            .build();
+        starter.applyRemovalPolicy(removalPolicy);
+
+        orchestratorAlias.grantInvoke(starter.role!);
+
+        starter.addEventSource(
+            new SqsEventSource(targetDlq, { batchSize: 1 }),
+        );
+
+        /**
          * Stack exports — consumed by the target-app CFN template in Phase 2/4.
          */
         new cdk.CfnOutput(this, "ExportVpcId", {
@@ -560,6 +824,24 @@ export class SelfHealingLambdaLabStack extends cdk.Stack {
         new cdk.CfnOutput(this, "ExportTargetDlqArn", {
             exportName: getNamePrefixed("sh-target-dlq-arn", environment),
             value: targetDlq.queueArn,
+        });
+
+        new cdk.CfnOutput(this, "sh-orchestrator-alias-arn", {
+            exportName: getNamePrefixed(
+                "sh-orchestrator-alias-arn",
+                environment,
+            ),
+            value: orchestratorAlias.functionArn,
+        });
+
+        new cdk.CfnOutput(this, "sh-starter-arn", {
+            exportName: getNamePrefixed("sh-starter-arn", environment),
+            value: starter.functionArn,
+        });
+
+        new cdk.CfnOutput(this, "ExportTargetDlqUrl", {
+            exportName: getNamePrefixed("sh-target-dlq-url", environment),
+            value: targetDlq.queueUrl,
         });
     }
 }

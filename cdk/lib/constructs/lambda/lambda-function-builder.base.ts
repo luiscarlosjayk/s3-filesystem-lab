@@ -297,6 +297,24 @@ export abstract class LambdaFunctionBuilder<
         return this;
     }
 
+    /**
+     * Attach a pre-constructed `lambda.FileSystem` (shared across Lambdas).
+     *
+     * Prefer this over `withS3Files` when multiple Lambdas share the same
+     * S3 Files access point — `FileSystem.fromS3FilesAccessPoint` creates
+     * CDK child constructs (`MountTargetSG0`/`MountTargetSG1`) under the
+     * access point and throws on the second call (aws-cdk-lib ≤2.250.0).
+     */
+    withFileSystem(filesystem: lambda.FileSystem, bucket?: s3.IBucket): this {
+        this._filesystem = filesystem;
+
+        if (bucket) {
+            bucket.grantRead(this._role);
+        }
+
+        return this;
+    }
+
     withDurableConfig(config: lambda.DurableConfig): this {
         this._durableConfig = config;
 
