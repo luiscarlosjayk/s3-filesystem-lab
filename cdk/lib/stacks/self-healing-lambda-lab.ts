@@ -4,6 +4,7 @@ import * as iam from "aws-cdk-lib/aws-iam";
 import * as s3 from "aws-cdk-lib/aws-s3";
 import * as s3files from "aws-cdk-lib/aws-s3files";
 import * as codecommit from "aws-cdk-lib/aws-codecommit";
+import * as sns from "aws-cdk-lib/aws-sns";
 import { Construct } from "constructs";
 import * as path from "node:path";
 import { getNamePrefixed } from "../utils/prefix";
@@ -246,8 +247,30 @@ export class SelfHealingLambdaLabStack extends cdk.Stack {
         });
         targetRepo.applyRemovalPolicy(removalPolicy);
 
+        /**
+         * Artifact bucket — consumed by CodeBuild + CodePipeline in Phase 4.
+         */
+        const artifactBucket = new s3.Bucket(this, "ArtifactBucket", {
+            bucketName: getNamePrefixed("sh-artifacts", environment),
+            versioned: true,
+            encryption: s3.BucketEncryption.S3_MANAGED,
+            removalPolicy,
+            autoDeleteObjects: removalPolicy === cdk.RemovalPolicy.DESTROY,
+            blockPublicAccess: s3.BlockPublicAccess.BLOCK_ALL,
+        });
+
+        /**
+         * SNS topic — orchestrator publishes healing results here.
+         */
+        const healedTopic = new sns.Topic(this, "HealedTopic", {
+            topicName: getNamePrefixed("sh-healed", environment),
+            displayName: "Self-healing Lambda — healing results",
+        });
+
         void lambdaSg; // consumed in later tasks
         void accessPoint;
         void targetLambdaRole;
+        void artifactBucket;
+        void healedTopic;
     }
 }
