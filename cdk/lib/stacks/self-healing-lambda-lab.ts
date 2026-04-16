@@ -675,6 +675,25 @@ export class SelfHealingLambdaLabStack extends cdk.Stack {
             .build();
         toolBedrockConverse.applyRemovalPolicy(removalPolicy);
 
+        // Claude Sonnet 4.5 on Bedrock is fronted by AWS Marketplace: the
+        // first Converse per role/model triggers a subscription check. Grant
+        // the role the marketplace actions Bedrock asks for, otherwise the
+        // 2nd+ iterations of the agent loop hit AccessDeniedException.
+        toolBedrockConverse.role?.attachInlinePolicy(
+            new cdk.aws_iam.Policy(this, "ToolBedrockMarketplacePolicy", {
+                statements: [
+                    new cdk.aws_iam.PolicyStatement({
+                        effect: cdk.aws_iam.Effect.ALLOW,
+                        resources: ["*"],
+                        actions: [
+                            "aws-marketplace:ViewSubscriptions",
+                            "aws-marketplace:Subscribe",
+                        ],
+                    }),
+                ],
+            }),
+        );
+
         /**
          * Orchestrator — Node.js 22.x Durable function. No VPC, no mount:
          * file I/O is delegated to tool Lambdas. Env vars give it the ARNs
