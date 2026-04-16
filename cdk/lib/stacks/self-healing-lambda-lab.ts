@@ -3,7 +3,9 @@ import * as ec2 from "aws-cdk-lib/aws-ec2";
 import * as iam from "aws-cdk-lib/aws-iam";
 import * as s3 from "aws-cdk-lib/aws-s3";
 import * as s3files from "aws-cdk-lib/aws-s3files";
+import * as codecommit from "aws-cdk-lib/aws-codecommit";
 import { Construct } from "constructs";
+import * as path from "node:path";
 import { getNamePrefixed } from "../utils/prefix";
 import { Environment } from "../types/environment";
 
@@ -227,6 +229,22 @@ export class SelfHealingLambdaLabStack extends cdk.Stack {
                 ),
             ],
         });
+
+        /**
+         * CodeCommit repo — seeded on first create from cdk/seed/target-buggy/.
+         * Subsequent deploys do NOT re-seed; Phase 2 pushes real files via
+         * `aws codecommit create-commit`.
+         */
+        const targetRepo = new codecommit.Repository(this, "TargetRepo", {
+            repositoryName: getNamePrefixed("sh-demo-target", environment),
+            description:
+                "Seed repo for the self-healing Lambda lab. Agent pushes fixes here.",
+            code: codecommit.Code.fromDirectory(
+                path.join(__dirname, "..", "..", "seed", "target-buggy"),
+                "main",
+            ),
+        });
+        targetRepo.applyRemovalPolicy(removalPolicy);
 
         void lambdaSg; // consumed in later tasks
         void accessPoint;
