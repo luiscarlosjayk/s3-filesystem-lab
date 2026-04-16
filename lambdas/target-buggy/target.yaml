@@ -25,6 +25,9 @@ Parameters:
   DlqArn:
     Type: String
     Description: SQS DLQ ARN for async invocation failures
+  EventBridgeRuleArn:
+    Type: String
+    Description: ARN of the EventBridge rule that invokes this Lambda
 
 Resources:
   TargetLambda:
@@ -48,6 +51,14 @@ Resources:
       Environment:
         Variables:
           RUST_LOG: info
+
+  EventBridgeInvokePermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      FunctionName: !Ref TargetLambda
+      Action: lambda:InvokeFunction
+      Principal: events.amazonaws.com
+      SourceArn: !Ref EventBridgeRuleArn
 
   TargetLambdaInvokeConfig:
     Type: AWS::Lambda::EventInvokeConfig

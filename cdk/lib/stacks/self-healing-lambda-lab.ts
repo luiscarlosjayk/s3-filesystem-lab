@@ -7,8 +7,6 @@ import * as codecommit from "aws-cdk-lib/aws-codecommit";
 import * as sns from "aws-cdk-lib/aws-sns";
 import * as sqs from "aws-cdk-lib/aws-sqs";
 import * as events from "aws-cdk-lib/aws-events";
-import * as eventsTargets from "aws-cdk-lib/aws-events-targets";
-import * as lambda from "aws-cdk-lib/aws-lambda";
 import * as codebuild from "aws-cdk-lib/aws-codebuild";
 import * as codepipeline from "aws-cdk-lib/aws-codepipeline";
 import * as cpActions from "aws-cdk-lib/aws-codepipeline-actions";
@@ -293,33 +291,22 @@ export class SelfHealingLambdaLabStack extends cdk.Stack {
          * The target Lambda is created by the pipeline with a predictable name.
          * Disabled by default; enable manually during demo.
          */
-        const targetLambdaRef = lambda.Function.fromFunctionAttributes(
-            this,
-            "TargetLambdaRef",
-            {
-                functionArn: cdk.Fn.join("", [
-                    "arn:aws:lambda:",
-                    cdk.Aws.REGION,
-                    ":",
-                    cdk.Aws.ACCOUNT_ID,
-                    ":function:self-healing-demo-target",
-                ]),
-                sameEnvironment: true,
-            },
-        );
+        const targetLambdaArn = `arn:aws:lambda:${cdk.Aws.REGION}:${cdk.Aws.ACCOUNT_ID}:function:self-healing-demo-target`;
 
-        new events.Rule(this, "DemoEventRule", {
-            ruleName: getNamePrefixed("sh-demo-event-rule", environment),
+        const demoEventRule = new events.CfnRule(this, "DemoEventRule", {
+            name: getNamePrefixed("sh-demo-event-rule", environment),
             description: "Routes self-healing demo events to the target Lambda",
-            enabled: false,
+            state: "DISABLED",
             eventPattern: {
                 source: ["self-healing.demo"],
-                detailType: ["test"],
+                "detail-type": ["test"],
             },
             targets: [
-                new eventsTargets.LambdaFunction(targetLambdaRef, {
-                    retryAttempts: 0,
-                }),
+                {
+                    id: "TargetLambda",
+                    arn: targetLambdaArn,
+                    retryPolicy: { maximumRetryAttempts: 0 },
+                },
             ],
         });
 
@@ -457,6 +444,8 @@ export class SelfHealingLambdaLabStack extends cdk.Stack {
                                     ExecutionRoleArn:
                                         targetLambdaRole.roleArn,
                                     DlqArn: targetDlq.queueArn,
+                                    EventBridgeRuleArn:
+                                        demoEventRule.attrArn,
                                 },
                                 extraInputs: [lambdaCodeOutput],
                             },
