@@ -9,6 +9,9 @@ import * as sqs from "aws-cdk-lib/aws-sqs";
 import * as events from "aws-cdk-lib/aws-events";
 import * as eventsTargets from "aws-cdk-lib/aws-events-targets";
 import * as lambda from "aws-cdk-lib/aws-lambda";
+import * as codebuild from "aws-cdk-lib/aws-codebuild";
+import * as codepipeline from "aws-cdk-lib/aws-codepipeline";
+import * as cpActions from "aws-cdk-lib/aws-codepipeline-actions";
 import { Construct } from "constructs";
 import * as path from "node:path";
 import { getNamePrefixed } from "../utils/prefix";
@@ -319,6 +322,170 @@ export class SelfHealingLambdaLabStack extends cdk.Stack {
                 }),
             ],
         });
+
+        /**
+         * CodeBuild project — compiles the Rust target Lambda via cargo-lambda.
+         * Uses secondary artifacts: BuildOutput (template) + LambdaCode (bootstrap).
+         */
+        const buildProject = new codebuild.PipelineProject(
+            this,
+            "BuildProject",
+            {
+                projectName: getNamePrefixed("sh-build", environment),
+                environment: {
+                    buildImage:
+                        codebuild.LinuxBuildImage.AMAZON_LINUX_2_5,
+                    computeType: codebuild.ComputeType.MEDIUM,
+                },
+                buildSpec: codebuild.BuildSpec.fromSourceFilename(
+                    "buildspec.yml",
+                ),
+                cache: codebuild.Cache.local(
+                    codebuild.LocalCacheMode.CUSTOM,
+                ),
+                timeout: cdk.Duration.minutes(30),
+            },
+        );
+
+        /**
+         * CodePipeline — Source (CodeCommit) → Build (CodeBuild) → Deploy (CFN).
+         */
+        const sourceOutput = new codepipeline.Artifact("SourceOutput");
+        const buildOutput = new codepipeline.Artifact("BuildOutput");
+        const lambdaCodeOutput = new codepipeline.Artifact("LambdaCode");
+
+        // CFN deploy role — can create/update Lambda + EventInvokeConfig in
+        // the target-app stack, and read from the artifact bucket.
+        const cfnDeployRole = new iam.Role(this, "CfnDeployRole", {
+            roleName: getNamePrefixed("sh-cfn-deploy-role", environment),
+            assumedBy: new iam.ServicePrincipal("cloudformation.amazonaws.com"),
+        });
+
+        cfnDeployRole.addToPolicy(
+            new iam.PolicyStatement({
+                actions: [
+                    "lambda:CreateFunction",
+                    "lambda:UpdateFunctionCode",
+                    "lambda:UpdateFunctionConfiguration",
+                    "lambda:DeleteFunction",
+                    "lambda:GetFunction",
+                    "lambda:GetFunctionConfiguration",
+                    "lambda:AddPermission",
+                    "lambda:RemovePermission",
+                    "lambda:TagResource",
+                    "lambda:UntagResource",
+                    "lambda:ListTags",
+                    "lambda:PutFunctionEventInvokeConfig",
+                    "lambda:UpdateFunctionEventInvokeConfig",
+                    "lambda:DeleteFunctionEventInvokeConfig",
+                    "lambda:GetFunctionEventInvokeConfig",
+                ],
+                resources: [
+                    `arn:aws:lambda:${cdk.Aws.REGION}:${cdk.Aws.ACCOUNT_ID}:function:self-healing-demo-target`,
+                ],
+            }),
+        );
+
+        cfnDeployRole.addToPolicy(
+            new iam.PolicyStatement({
+                actions: ["iam:PassRole"],
+                resources: [targetLambdaRole.roleArn],
+            }),
+        );
+
+        artifactBucket.grantRead(cfnDeployRole);
+
+        // Also grant the deploy role access to read the LambdaCode artifact.
+        // The pipeline stores artifacts in the artifact bucket, so this is covered.
+
+        const targetAppStackName = "self-healing-demo-target-app";
+
+        const pipeline = new codepipeline.Pipeline(this, "Pipeline", {
+            pipelineName: getNamePrefixed("sh-pipeline", environment),
+            artifactBucket,
+            pipelineType: codepipeline.PipelineType.V2,
+            stages: [
+                {
+                    stageName: "Source",
+                    actions: [
+                        new cpActions.CodeCommitSourceAction({
+                            actionName: "CodeCommit",
+                            repository: targetRepo,
+                            output: sourceOutput,
+                            branch: "main",
+                            trigger:
+                                cpActions.CodeCommitTrigger.EVENTS,
+                        }),
+                    ],
+                },
+                {
+                    stageName: "Build",
+                    actions: [
+                        new cpActions.CodeBuildAction({
+                            actionName: "Build",
+                            project: buildProject,
+                            input: sourceOutput,
+                            outputs: [buildOutput, lambdaCodeOutput],
+                        }),
+                    ],
+                },
+                {
+                    stageName: "Deploy",
+                    actions: [
+                        new cpActions.CloudFormationCreateUpdateStackAction(
+                            {
+                                actionName: "DeployTargetApp",
+                                stackName: targetAppStackName,
+                                templatePath:
+                                    buildOutput.atPath("target.yaml"),
+                                adminPermissions: false,
+                                deploymentRole: cfnDeployRole,
+                                parameterOverrides: {
+                                    CodeS3Bucket:
+                                        lambdaCodeOutput.bucketName,
+                                    CodeS3Key:
+                                        lambdaCodeOutput.objectKey,
+                                    VpcId: vpc.vpcId,
+                                    SubnetIds: cdk.Fn.join(
+                                        ",",
+                                        privateSubnets.map(
+                                            (s) => s.subnetId,
+                                        ),
+                                    ),
+                                    SecurityGroupId:
+                                        lambdaSg.securityGroupId,
+                                    ExecutionRoleArn:
+                                        targetLambdaRole.roleArn,
+                                    DlqArn: targetDlq.queueArn,
+                                },
+                                extraInputs: [lambdaCodeOutput],
+                            },
+                        ),
+                    ],
+                },
+            ],
+        });
+
+        // Grant pipeline role CloudFormation permissions for the target-app stack.
+        pipeline.role.addToPrincipalPolicy(
+            new iam.PolicyStatement({
+                actions: [
+                    "cloudformation:CreateStack",
+                    "cloudformation:UpdateStack",
+                    "cloudformation:DeleteStack",
+                    "cloudformation:DescribeStacks",
+                    "cloudformation:DescribeStackEvents",
+                    "cloudformation:GetTemplate",
+                    "cloudformation:SetStackPolicy",
+                    "cloudformation:ValidateTemplate",
+                ],
+                resources: [
+                    `arn:aws:cloudformation:${cdk.Aws.REGION}:${cdk.Aws.ACCOUNT_ID}:stack/${targetAppStackName}/*`,
+                ],
+            }),
+        );
+
+        void pipeline;
 
         /**
          * Stack exports — consumed by the target-app CFN template in Phase 2/4.
