@@ -211,7 +211,25 @@ export class SelfHealingLambdaLabStack extends cdk.Stack {
             },
         });
 
+        /**
+         * Target Lambda execution role — created in the main stack and exported
+         * so the target-app CFN template (owned by the pipeline) can import it.
+         */
+        const targetLambdaRole = new iam.Role(this, "TargetLambdaRole", {
+            roleName: getNamePrefixed("sh-target-lambda-role", environment),
+            assumedBy: new iam.ServicePrincipal("lambda.amazonaws.com"),
+            managedPolicies: [
+                iam.ManagedPolicy.fromAwsManagedPolicyName(
+                    "service-role/AWSLambdaBasicExecutionRole",
+                ),
+                iam.ManagedPolicy.fromAwsManagedPolicyName(
+                    "service-role/AWSLambdaVPCAccessExecutionRole",
+                ),
+            ],
+        });
+
         void lambdaSg; // consumed in later tasks
         void accessPoint;
+        void targetLambdaRole;
     }
 }
